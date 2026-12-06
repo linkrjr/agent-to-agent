@@ -7,9 +7,9 @@ from fastapi.testclient import TestClient
 from ticket_api.retry import RetriesExhausted, with_retries
 
 from .conftest import VALID_TICKET
-from .fakes import FakeModel
+from .fakes import FakeAgentB, FakeModel
 
-MakeClient = Callable[[FakeModel], TestClient]
+MakeClient = Callable[..., TestClient]
 
 
 def submit(client: TestClient, **overrides: Any) -> dict[str, Any]:
@@ -22,26 +22,32 @@ def submit(client: TestClient, **overrides: Any) -> dict[str, Any]:
 
 def test_question_ticket_is_resolved_with_a_reply(make_client: MakeClient) -> None:
     model = FakeModel(classifications=["question"], replies=["Your order ships Monday."])
-    ticket = submit(make_client(model))
+    agent_b = FakeAgentB()
+    ticket = submit(make_client(model, agent_b), refund_amount="20.00")
     assert ticket["state"] == "resolved"
     assert ticket["category"] == "question"
     assert ticket["reply"] == "Your order ships Monday."
     assert ticket["failure_reason"] is None
+    assert agent_b.calls == []
 
 
 def test_other_ticket_is_escalated_without_reply_call(make_client: MakeClient) -> None:
     model = FakeModel(classifications=["other"])
-    ticket = submit(make_client(model))
+    agent_b = FakeAgentB()
+    ticket = submit(make_client(model, agent_b), refund_amount="20.00")
     assert ticket["state"] == "escalated"
     assert ticket["category"] == "other"
     assert model.reply_calls == 0
+    assert agent_b.calls == []
 
 
 def test_refund_without_amount_is_escalated(make_client: MakeClient) -> None:
     model = FakeModel(classifications=["refund"])
-    ticket = submit(make_client(model))
+    agent_b = FakeAgentB()
+    ticket = submit(make_client(model, agent_b))
     assert ticket["state"] == "escalated"
     assert ticket["category"] == "refund"
+    assert agent_b.calls == []
 
 
 @pytest.mark.parametrize(

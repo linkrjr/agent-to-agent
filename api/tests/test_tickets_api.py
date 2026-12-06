@@ -8,7 +8,7 @@ from ticket_api.app import create_app
 from ticket_api.config import Settings
 
 from .conftest import VALID_TICKET
-from .fakes import FakeModel
+from .fakes import FakeAgentB, FakeModel
 
 
 def post(client: TestClient, **overrides: Any) -> Any:
@@ -121,9 +121,9 @@ def test_list_filters_by_state(client: TestClient) -> None:
 
 
 def test_tickets_survive_restart(settings: Settings) -> None:
-    with TestClient(create_app(settings, model=FakeModel())) as c1:
+    with TestClient(create_app(settings, model=FakeModel(), agent_b=FakeAgentB())) as c1:
         ticket_id = post(c1).json()["id"]
-    with TestClient(create_app(settings, model=FakeModel())) as c2:
+    with TestClient(create_app(settings, model=FakeModel(), agent_b=FakeAgentB())) as c2:
         r = c2.get(f"/tickets/{ticket_id}")
     assert r.status_code == 200
     assert Path(settings.database_path).exists()

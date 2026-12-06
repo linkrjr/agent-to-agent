@@ -1,6 +1,26 @@
 from collections.abc import Callable
 
+from ticket_api.models import Ticket
 from ticket_api.triage import CLASSIFY_SYSTEM
+
+
+class FakeAgentB:
+    """Offline stand-in for the A2A client to agent B.
+
+    `results` are consumed one per call (last repeats); an Exception item is raised, a string
+    item is returned as B's task id.
+    """
+
+    def __init__(self, results: list[str | Exception] | None = None) -> None:
+        self._results = results or ["b-task-1"]
+        self.calls: list[Ticket] = []
+
+    async def hand_off(self, ticket: Ticket) -> str:
+        item = self._results[min(len(self.calls), len(self._results) - 1)]
+        self.calls.append(ticket)
+        if isinstance(item, Exception):
+            raise item
+        return item
 
 
 class FakeModel:

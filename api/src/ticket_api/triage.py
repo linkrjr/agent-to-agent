@@ -1,5 +1,6 @@
 import logging
 
+from .agent_b import AgentB
 from .config import Settings
 from .model import ChatModel
 from .models import Category, Ticket, TicketState
@@ -36,9 +37,12 @@ def parse_category(answer: str) -> Category:
 class Triage:
     """Agent A: classifies a ticket, answers questions, escalates or hands refunds to B."""
 
-    def __init__(self, store: TicketStore, model: ChatModel, settings: Settings) -> None:
+    def __init__(
+        self, store: TicketStore, model: ChatModel, agent_b: AgentB, settings: Settings
+    ) -> None:
         self._store = store
         self._model = model
+        self._agent_b = agent_b
         self._settings = settings
 
     async def run(self, ticket_id: str) -> None:
@@ -82,10 +86,30 @@ class Triage:
                 ticket_id, [TicketState.TRIAGING], TicketState.ESCALATED, category=category.value
             )
         else:
-            # Refund with an amount: hand-off to agent B (added in the next task).
-            store.transition(
-                ticket_id, [TicketState.TRIAGING], TicketState.TRIAGING, category=category.value
+            await self._hand_off_to_b(ticket, category)
+
+    async def _hand_off_to_b(self, ticket: Ticket, category: Category) -> None:
+        try:
+            b_task_id = await with_retries(
+                lambda: self._agent_b.hand_off(ticket),
+                base_delay=self._settings.retry_base_delay_seconds,
             )
+        except RetriesExhausted:
+            self._store.transition(
+                ticket.id,
+                [TicketState.TRIAGING],
+                TicketState.FAILED,
+                category=category.value,
+                failure_reason="agent B unreachable",
+            )
+            return
+        self._store.transition(
+            ticket.id,
+            [TicketState.TRIAGING],
+            TicketState.AWAITING_REFUND,
+            category=category.value,
+            b_task_id=b_task_id,
+        )
 
     async def _call_model(self, system: str, user: str, *, want_text: bool) -> str:
         async def attempt() -> str:
