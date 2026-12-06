@@ -81,6 +81,6 @@ def create_app(
     add_a2a_routes_to_fastapi(
         app,
         agent_card_routes=create_agent_card_routes(card),
-        jsonrpc_routes=create_jsonrpc_routes(handler, "/", enable_v0_3_compat=True),
+        jsonrpc_routes=create_jsonrpc_routes(handler, "/"),
     )
     return app

@@ -5,8 +5,9 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
-from a2a.compat.v0_3.conversions import to_compat_task
 from a2a.types.a2a_pb2 import Task
+from a2a.utils.proto_utils import to_stream_response
+from google.protobuf.json_format import MessageToDict
 
 from agent_b.retry import with_retries
 
@@ -22,9 +23,9 @@ class PushTarget:
 
 
 def task_to_json(task: Task) -> dict[str, Any]:
-    """The flat A2A `Task` JSON (v0.3 wire format, `state: "completed"` etc.)."""
-    compat = to_compat_task(task)
-    return compat.model_dump(mode="json", by_alias=True, exclude_none=True)
+    """The body a2a-sdk's own push sender posts: a v1.0 `{"task": {...}}`."""
+    body: dict[str, Any] = MessageToDict(to_stream_response(task))
+    return body
 
 
 class PushNotifier:

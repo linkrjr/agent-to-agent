@@ -112,15 +112,13 @@ def handoff_request(
     amount: str = "25.00",
     push: bool = True,
 ) -> dict[str, Any]:
-    """A `message/send` JSON-RPC request in the wire format agent A sends."""
+    """A `SendMessage` JSON-RPC request in the A2A v1.0 wire format agent A sends."""
     params: dict[str, Any] = {
         "message": {
-            "kind": "message",
-            "role": "user",
             "messageId": str(uuid.uuid4()),
+            "role": "ROLE_USER",
             "parts": [
                 {
-                    "kind": "data",
                     "data": {
                         "ticket_id": ticket_id,
                         "message": message,
@@ -130,11 +128,11 @@ def handoff_request(
                 }
             ],
         },
-        "configuration": {"blocking": False},
+        "configuration": {"returnImmediately": True},
     }
     if push:
-        params["configuration"]["pushNotificationConfig"] = {
+        params["configuration"]["taskPushNotificationConfig"] = {
             "url": NOTIFICATION_URL,
             "token": TOKEN,
         }
-    return {"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": params}
+    return {"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": params}

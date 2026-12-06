@@ -8,7 +8,14 @@ from agent_b.config import Settings
 from agent_b.db import DecisionStore
 from agent_b.model import Judgement
 from tests.conftest import ClientFactory, FakeModel
-from tests.helpers import get_task, result_data, send_handoff, wait_for_state
+from tests.helpers import (
+    A2A_HEADERS,
+    get_task,
+    result_data,
+    send_handoff,
+    state_of,
+    wait_for_state,
+)
 
 
 async def test_handoff_is_acknowledged_as_working_before_the_decision(
@@ -19,7 +26,7 @@ async def test_handoff_is_acknowledged_as_working_before_the_decision(
     async with make_client() as client:
         task = await send_handoff(client)
 
-        assert task["status"]["state"] == "working"
+        assert state_of(task) == "working"
         assert task["id"]
         assert "artifacts" not in task
         gate.set()
@@ -127,7 +134,7 @@ async def test_decisions_and_tasks_survive_a_restart(
 
     async with make_client() as second:
         again = await get_task(second, task["id"])
-        assert again["status"]["state"] == "completed"
+        assert state_of(again) == "completed"
         assert result_data(again)["outcome"] == "refunded"
     stored = DecisionStore(settings.database_path).all()
     assert [d.ticket_id for d in stored] == ["t-restart"]
@@ -139,22 +146,21 @@ async def test_malformed_handoff_is_rejected_without_a_decision(
     request = {
         "jsonrpc": "2.0",
         "id": 1,
-        "method": "message/send",
+        "method": "SendMessage",
         "params": {
             "message": {
-                "kind": "message",
-                "role": "user",
+                "role": "ROLE_USER",
                 "messageId": "m-bad",
-                "parts": [{"kind": "text", "text": "please refund me"}],
+                "parts": [{"text": "please refund me"}],
             },
-            "configuration": {"blocking": False},
+            "configuration": {"returnImmediately": True},
         },
     }
 
-    response = await client.post("/", json=request)
+    response = await client.post("/", json=request, headers=A2A_HEADERS)
 
-    task = response.json()["result"]
+    task = response.json()["result"]["task"]
     failed = await wait_for_state(client, task["id"], {"failed"})
-    assert failed["status"]["state"] == "failed"
+    assert state_of(failed) == "failed"
     assert model.calls == []
     assert DecisionStore(settings.database_path).all() == []
