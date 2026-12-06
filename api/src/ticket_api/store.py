@@ -91,6 +91,13 @@ class TicketStore:
             ).fetchone()
         return None if row is None else _to_ticket(row)
 
+    def get_by_b_task_id(self, b_task_id: str) -> Ticket | None:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                f"SELECT {PUBLIC_COLUMNS} FROM tickets WHERE b_task_id = ?", (b_task_id,)
+            ).fetchone()
+        return None if row is None else _to_ticket(row)
+
     def transition(
         self,
         ticket_id: str,

@@ -4,6 +4,7 @@ from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Query, R
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from .agent_b import A2AAgentBClient, AgentB
 from .config import Settings
 from .model import ChatModel, OpenAIChatModel
 from .models import Ticket, TicketCreated, TicketIn, TicketPage, TicketState
@@ -19,12 +20,20 @@ def _field_errors(request: Request, exc: RequestValidationError) -> JSONResponse
     return JSONResponse(status_code=422, content={"detail": detail})
 
 
-def create_app(settings: Settings | None = None, model: ChatModel | None = None) -> FastAPI:
-    """Build the API. `model` is injected by tests; by default it talks to Ollama."""
+def create_app(
+    settings: Settings | None = None,
+    model: ChatModel | None = None,
+    agent_b: AgentB | None = None,
+) -> FastAPI:
+    """Build the API. `model` and `agent_b` are injected by tests; by default they use Ollama
+    and A2A over HTTP."""
     settings = settings or Settings.from_env()
     store = TicketStore(settings.database_path)
     model = model or OpenAIChatModel(settings.ollama_base_url, settings.model_name)
-    triage = Triage(store, model, settings)
+    agent_b = agent_b or A2AAgentBClient(
+        settings.agent_b_url, settings.notification_url, settings.shared_token
+    )
+    triage = Triage(store, model, agent_b, settings)
     app = FastAPI(title="Support ticket API")
     app.state.settings = settings
     app.state.store = store

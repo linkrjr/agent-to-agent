@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from ticket_api.app import create_app
 from ticket_api.config import Settings
 
-from .fakes import FakeModel
+from .fakes import FakeAgentB, FakeModel
 
 VALID_TICKET = {
     "customer_email": "ana@example.com",
@@ -28,17 +28,17 @@ def settings(tmp_path: Path) -> Settings:
 
 @pytest.fixture
 def client(settings: Settings) -> Iterator[TestClient]:
-    with TestClient(create_app(settings, model=FakeModel())) as c:
+    with TestClient(create_app(settings, model=FakeModel(), agent_b=FakeAgentB())) as c:
         yield c
 
 
 @pytest.fixture
-def make_client(settings: Settings) -> Iterator[Callable[[FakeModel], TestClient]]:
-    """Build a client around a given fake model; clients are closed at teardown."""
+def make_client(settings: Settings) -> Iterator[Callable[..., TestClient]]:
+    """Build a client around fake model / agent B; clients are closed at teardown."""
     clients: list[TestClient] = []
 
-    def factory(model: FakeModel) -> TestClient:
-        c = TestClient(create_app(settings, model=model))
+    def factory(model: FakeModel, agent_b: FakeAgentB | None = None) -> TestClient:
+        c = TestClient(create_app(settings, model=model, agent_b=agent_b or FakeAgentB()))
         c.__enter__()
         clients.append(c)
         return c
