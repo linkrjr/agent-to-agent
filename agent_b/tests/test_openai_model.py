@@ -30,13 +30,30 @@ def completion(text: str) -> dict[str, object]:
     [
         ("VALID\nItem arrived broken.", True),
         ("Valid.\nDamaged item.", True),
+        ("VALID The customer describes a clear defect.", True),  # one-line answer
+        ("**VALID**: The headphones do not turn on.", True),
+        ("VALID. Item damaged.", True),
         ("INVALID\nNo reason given.", False),
+        ("INVALID The customer gives no reason.", False),
         ("I think this is valid", False),  # not in the required format -> not valid
         ("", False),
+        ("...", False),
     ],
 )
 def test_parse_judgement(text: str, valid: bool) -> None:
     assert parse_judgement(text).valid is valid
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "VALID The customer provides a clear description.",
+        "**VALID**: The customer provides a clear description.",
+        "VALID\nThe customer provides\na clear description.",
+    ],
+)
+def test_parse_judgement_reason_is_the_rest_of_the_answer(text: str) -> None:
+    assert parse_judgement(text).reason == "The customer provides a clear description."
 
 
 def test_parse_judgement_keeps_the_explanation() -> None:

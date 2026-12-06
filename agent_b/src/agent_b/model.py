@@ -4,6 +4,7 @@
 Tests use a fake that implements the same `RefundModel` protocol.
 """
 
+import re
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Protocol
@@ -33,11 +34,14 @@ class RefundModel(Protocol):
 
 
 def parse_judgement(text: str) -> Judgement:
-    """First line VALID means valid; anything else counts as not valid."""
-    lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
-    verdict = lines[0].upper().strip(".:*# ") if lines else ""
-    reason = " ".join(lines[1:]) or "No explanation given."
-    return Judgement(valid=verdict == "VALID", reason=reason)
+    """The first word is the verdict; VALID means valid, anything else is not.
+
+    The explanation is the rest of the answer, on the same line or the next ones.
+    """
+    match = re.match(r"\W*(\w+)\W*(.*)", text.strip(), re.DOTALL)
+    verdict, rest = (match.group(1), match.group(2)) if match else ("", "")
+    reason = " ".join(rest.split()) or "No explanation given."
+    return Judgement(valid=verdict.upper() == "VALID", reason=reason)
 
 
 class OpenAIRefundModel:
