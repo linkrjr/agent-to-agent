@@ -81,7 +81,8 @@ async def test_escalated_outcome_is_pushed_too(
 async def test_push_is_retried_up_to_three_times_then_succeeds(
     client: httpx.AsyncClient, receiver: FakeReceiver
 ) -> None:
-    receiver.statuses = [500, 503, 502, 200]
+    # 404 is what A answers when the push beats its bookkeeping of B's task id.
+    receiver.statuses = [404, 503, 502, 200]
 
     await send_handoff(client)
     await receiver.wait_for(4)
