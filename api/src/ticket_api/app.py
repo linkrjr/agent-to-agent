@@ -1,12 +1,14 @@
 from typing import Annotated
 
-from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from .config import Settings
+from .model import ChatModel, OpenAIChatModel
 from .models import Ticket, TicketCreated, TicketIn, TicketPage, TicketState
 from .store import TicketStore
+from .triage import Triage
 
 
 def _field_errors(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -17,9 +19,12 @@ def _field_errors(request: Request, exc: RequestValidationError) -> JSONResponse
     return JSONResponse(status_code=422, content={"detail": detail})
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, model: ChatModel | None = None) -> FastAPI:
+    """Build the API. `model` is injected by tests; by default it talks to Ollama."""
     settings = settings or Settings.from_env()
     store = TicketStore(settings.database_path)
+    model = model or OpenAIChatModel(settings.ollama_base_url, settings.model_name)
+    triage = Triage(store, model, settings)
     app = FastAPI(title="Support ticket API")
     app.state.settings = settings
     app.state.store = store
@@ -28,8 +33,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     router = APIRouter()
 
     @router.post("/tickets", status_code=202, response_model=TicketCreated)
-    def submit_ticket(body: TicketIn) -> TicketCreated:
+    def submit_ticket(body: TicketIn, background: BackgroundTasks) -> TicketCreated:
         ticket = store.create(body)
+        background.add_task(triage.run, ticket.id)
         return TicketCreated(id=ticket.id, state=ticket.state)
 
     @router.get("/tickets", response_model=TicketPage)

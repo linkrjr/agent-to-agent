@@ -1,5 +1,6 @@
 import sqlite3
 import uuid
+from collections.abc import Iterable
 from contextlib import closing
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -26,6 +27,8 @@ CREATE TABLE IF NOT EXISTS tickets (
 CREATE INDEX IF NOT EXISTS tickets_state ON tickets (state);
 CREATE INDEX IF NOT EXISTS tickets_b_task_id ON tickets (b_task_id);
 """
+
+SETTABLE_FIELDS = frozenset({"category", "reply", "failure_reason", "b_task_id"})
 
 PUBLIC_COLUMNS = (
     "id, customer_email, subject, message, order_id, refund_amount, state, category, "
@@ -87,6 +90,31 @@ class TicketStore:
                 f"SELECT {PUBLIC_COLUMNS} FROM tickets WHERE id = ?", (ticket_id,)
             ).fetchone()
         return None if row is None else _to_ticket(row)
+
+    def transition(
+        self,
+        ticket_id: str,
+        from_states: Iterable[TicketState],
+        to_state: TicketState,
+        **fields: str | None,
+    ) -> bool:
+        """Move a ticket to `to_state` only if it is currently in one of `from_states`.
+
+        Returns False (and changes nothing) otherwise, so final states never change.
+        `fields` may set category, reply, failure_reason or b_task_id in the same update.
+        """
+        unknown = set(fields) - SETTABLE_FIELDS
+        if unknown:
+            raise ValueError(f"cannot set {sorted(unknown)}")
+        allowed = [s.value for s in from_states]
+        assignments = ", ".join(["state = ?", "updated_at = ?", *(f"{k} = ?" for k in fields)])
+        marks = ", ".join("?" for _ in allowed)
+        with closing(self._connect()) as conn, conn:
+            cur = conn.execute(
+                f"UPDATE tickets SET {assignments} WHERE id = ? AND state IN ({marks})",
+                (to_state.value, _now(), *fields.values(), ticket_id, *allowed),
+            )
+        return cur.rowcount == 1
 
     def list(
         self, state: TicketState | None, page: int, page_size: int

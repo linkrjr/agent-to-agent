@@ -8,6 +8,7 @@ from ticket_api.app import create_app
 from ticket_api.config import Settings
 
 from .conftest import VALID_TICKET
+from .fakes import FakeModel
 
 
 def post(client: TestClient, **overrides: Any) -> Any:
@@ -72,9 +73,10 @@ def test_get_ticket_returns_all_fields(client: TestClient) -> None:
     assert body["message"] == VALID_TICKET["message"]
     assert body["order_id"] == "A-1"
     assert body["refund_amount"] == "25.50"
-    assert body["state"] == "received"
-    assert body["category"] is None
-    assert body["reply"] is None
+    # Triage has already run by the time the test client returns (fake model: "question").
+    assert body["state"] == "resolved"
+    assert body["category"] == "question"
+    assert body["reply"] == "Here is your answer."
     assert body["failure_reason"] is None
     assert body["created_at"] and body["updated_at"]
 
@@ -114,14 +116,14 @@ def test_list_unknown_state_rejected(client: TestClient) -> None:
 
 def test_list_filters_by_state(client: TestClient) -> None:
     post(client)
-    assert client.get("/tickets", params={"state": "received"}).json()["total"] == 1
-    assert client.get("/tickets", params={"state": "resolved"}).json()["items"] == []
+    assert client.get("/tickets", params={"state": "resolved"}).json()["total"] == 1
+    assert client.get("/tickets", params={"state": "failed"}).json()["items"] == []
 
 
 def test_tickets_survive_restart(settings: Settings) -> None:
-    with TestClient(create_app(settings)) as c1:
+    with TestClient(create_app(settings, model=FakeModel())) as c1:
         ticket_id = post(c1).json()["id"]
-    with TestClient(create_app(settings)) as c2:
+    with TestClient(create_app(settings, model=FakeModel())) as c2:
         r = c2.get(f"/tickets/{ticket_id}")
     assert r.status_code == 200
     assert Path(settings.database_path).exists()
