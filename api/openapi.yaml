@@ -1,0 +1,338 @@
+openapi: 3.1.0
+info:
+  title: Support ticket API
+  version: 0.1.0
+  description: Agent A of the support-ticket sample. Ticket endpoints take no authentication.
+paths:
+  /tickets:
+    post:
+      summary: Submit Ticket
+      operationId: submit_ticket_tickets_post
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TicketIn'
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketCreated'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrorResponse'
+      security: []
+    get:
+      summary: List Tickets
+      operationId: list_tickets_tickets_get
+      parameters:
+      - name: state
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - $ref: '#/components/schemas/TicketState'
+          - type: 'null'
+          title: State
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+          title: Page
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 20
+          title: Page Size
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketPage'
+        '422':
+          description: Unknown state, page below 1, or page_size outside 1-100
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrorResponse'
+      security: []
+  /tickets/{ticket_id}:
+    get:
+      summary: Get Ticket
+      operationId: get_ticket_tickets__ticket_id__get
+      parameters:
+      - name: ticket_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Ticket Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ticket'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrorResponse'
+        '404':
+          description: Ticket not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security: []
+  /a2a/notifications:
+    post:
+      summary: Receive Notification
+      description: Push-notification endpoint for agent B's finished A2A task. Called
+        by agent B, not by ticket clients. The token is checked first.
+      operationId: receive_notification_a2a_notifications_post
+      responses:
+        '200':
+          description: Processed. updated is false when the body is a status/artifact
+            update event or the ticket is already in a final state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - updated
+                properties:
+                  updated:
+                    type: boolean
+        '400':
+          description: Body is not valid JSON or not an A2A Task
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or wrong notification token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Task id matches no ticket
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: 'A2A v1.0 StreamResponse ({"task": {...}}) or a bare v1.0
+                Task JSON, as sent by agent B.'
+      security:
+      - NotificationToken: []
+components:
+  schemas:
+    Category:
+      type: string
+      enum:
+      - question
+      - refund
+      - other
+      title: Category
+    Ticket:
+      properties:
+        id:
+          type: string
+          title: Id
+        customer_email:
+          type: string
+          title: Customer Email
+        subject:
+          type: string
+          title: Subject
+        message:
+          type: string
+          title: Message
+        order_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Order Id
+        refund_amount:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Refund Amount
+        state:
+          $ref: '#/components/schemas/TicketState'
+        category:
+          anyOf:
+          - $ref: '#/components/schemas/Category'
+          - type: 'null'
+        reply:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reply
+        failure_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Failure Reason
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+      type: object
+      required:
+      - id
+      - customer_email
+      - subject
+      - message
+      - order_id
+      - refund_amount
+      - state
+      - category
+      - reply
+      - failure_reason
+      - created_at
+      - updated_at
+      title: Ticket
+    TicketCreated:
+      properties:
+        id:
+          type: string
+          title: Id
+        state:
+          $ref: '#/components/schemas/TicketState'
+      type: object
+      required:
+      - id
+      - state
+      title: TicketCreated
+    TicketIn:
+      properties:
+        customer_email:
+          type: string
+          format: email
+          title: Customer Email
+        subject:
+          type: string
+          maxLength: 200
+          minLength: 1
+          title: Subject
+        message:
+          type: string
+          maxLength: 5000
+          minLength: 1
+          title: Message
+        order_id:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Order Id
+        refund_amount:
+          anyOf:
+          - type: number
+            exclusiveMinimum: 0.0
+          - type: string
+          - type: 'null'
+          title: Refund Amount
+      type: object
+      required:
+      - customer_email
+      - subject
+      - message
+      title: TicketIn
+    TicketPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/Ticket'
+          type: array
+          title: Items
+        page:
+          type: integer
+          title: Page
+        page_size:
+          type: integer
+          title: Page Size
+        total:
+          type: integer
+          title: Total
+      type: object
+      required:
+      - items
+      - page
+      - page_size
+      - total
+      title: TicketPage
+    TicketState:
+      type: string
+      enum:
+      - received
+      - triaging
+      - awaiting_refund
+      - resolved
+      - refunded
+      - escalated
+      - failed
+      title: TicketState
+    ValidationErrorResponse:
+      type: object
+      title: ValidationErrorResponse
+      required:
+      - detail
+      properties:
+        detail:
+          type: array
+          items:
+            type: object
+            required:
+            - field
+            - message
+            properties:
+              field:
+                type: string
+              message:
+                type: string
+    ErrorResponse:
+      type: object
+      required:
+      - detail
+      properties:
+        detail:
+          type: string
+  securitySchemes:
+    NotificationToken:
+      type: apiKey
+      in: header
+      name: X-A2A-Notification-Token
+      description: Must equal the API service SHARED_TOKEN.
+servers:
+- url: http://localhost:8000
+  description: Default PORT
