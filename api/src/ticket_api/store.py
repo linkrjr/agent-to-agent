@@ -2,7 +2,7 @@ import sqlite3
 import uuid
 from collections.abc import Iterable
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -37,7 +37,8 @@ PUBLIC_COLUMNS = (
 
 
 def _now() -> str:
-    return datetime.now(UTC).isoformat()
+    # Fixed-width ISO format so timestamps compare correctly as strings.
+    return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
 def _to_ticket(row: sqlite3.Row) -> Ticket:
@@ -97,6 +98,25 @@ class TicketStore:
                 f"SELECT {PUBLIC_COLUMNS} FROM tickets WHERE b_task_id = ?", (b_task_id,)
             ).fetchone()
         return None if row is None else _to_ticket(row)
+
+    def fail_stale_awaiting(self, older_than_seconds: float, reason: str) -> int:
+        """Fail `awaiting_refund` tickets not updated for `older_than_seconds`; return how many."""
+        cutoff = (datetime.now(UTC) - timedelta(seconds=older_than_seconds)).isoformat(
+            timespec="microseconds"
+        )
+        with closing(self._connect()) as conn, conn:
+            cur = conn.execute(
+                "UPDATE tickets SET state = ?, failure_reason = ?, updated_at = ? "
+                "WHERE state = ? AND updated_at < ?",
+                (
+                    TicketState.FAILED.value,
+                    reason,
+                    _now(),
+                    TicketState.AWAITING_REFUND.value,
+                    cutoff,
+                ),
+            )
+        return cur.rowcount
 
     def transition(
         self,
