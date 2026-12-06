@@ -4,7 +4,10 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from a2a.types.a2a_pb2 import Artifact, Message, Part, Role, Task, TaskState, TaskStatus
 from fastapi.testclient import TestClient
+from google.protobuf.json_format import MessageToDict, ParseDict
+from google.protobuf.struct_pb2 import Value
 
 from ticket_api.app import create_app
 from ticket_api.config import Settings
@@ -18,26 +21,23 @@ TASK_ID = "b-task-1"
 
 
 def task_json(
-    state: str = "completed",
+    state: TaskState = TaskState.TASK_STATE_COMPLETED,
     task_id: str = TASK_ID,
     result: dict[str, Any] | None = None,
     status_text: str | None = None,
 ) -> dict[str, Any]:
-    """A Task as B pushes it: the flat A2A v0.3 JSON."""
-    status: dict[str, Any] = {"state": state}
-    if status_text is not None:
-        status["message"] = {
-            "kind": "message",
-            "role": "agent",
-            "messageId": "m1",
-            "parts": [{"kind": "text", "text": status_text}],
-        }
-    task: dict[str, Any] = {"kind": "task", "id": task_id, "contextId": "c1", "status": status}
+    """A Task as B's push sender serialises it (protobuf JSON)."""
+    artifacts = []
     if result is not None:
-        task["artifacts"] = [
-            {"artifactId": "a1", "parts": [{"kind": "data", "data": result}]},
-        ]
-    return task
+        part = Part(data=ParseDict(result, Value()))
+        artifacts.append(Artifact(artifact_id="a1", parts=[part]))
+    status = TaskStatus(state=state)
+    if status_text is not None:
+        status.message.CopyFrom(
+            Message(message_id="m1", role=Role.ROLE_AGENT, parts=[Part(text=status_text)])
+        )
+    task = Task(id=task_id, context_id="c1", status=status, artifacts=artifacts)
+    return dict(MessageToDict(task))
 
 
 def refunded(reply: str = "Your refund is on its way.") -> dict[str, Any]:
@@ -82,6 +82,12 @@ def test_completed_escalated_task_sets_ticket_escalated_with_reply(
     assert ticket["reply"] == "A person will review this."
 
 
+def test_stream_response_wrapper_is_accepted(make_client: MakeClient) -> None:
+    c, ticket_id = awaiting_refund(make_client)
+    assert notify(c, {"task": refunded()}).status_code == 200
+    assert get(c, ticket_id)["state"] == "refunded"
+
+
 @pytest.mark.parametrize("token", [None, "wrong", ""])
 def test_missing_or_wrong_token_is_rejected_and_changes_nothing(
     make_client: MakeClient, token: str | None
@@ -113,8 +119,8 @@ def test_malformed_body_is_a_client_error_and_changes_nothing(make_client: MakeC
     assert get(c, ticket_id)["state"] == "awaiting_refund"
 
 
-@pytest.mark.parametrize("state", ["working", "submitted"])
-def test_non_final_task_does_not_change_ticket(make_client: MakeClient, state: str) -> None:
+@pytest.mark.parametrize("state", [TaskState.TASK_STATE_WORKING, TaskState.TASK_STATE_SUBMITTED])
+def test_non_final_task_does_not_change_ticket(make_client: MakeClient, state: TaskState) -> None:
     c, ticket_id = awaiting_refund(make_client)
     assert notify(c, task_json(state=state)).status_code == 200
     assert get(c, ticket_id)["state"] == "awaiting_refund"
@@ -123,11 +129,11 @@ def test_non_final_task_does_not_change_ticket(make_client: MakeClient, state: s
 def test_status_update_event_does_not_change_ticket(make_client: MakeClient) -> None:
     c, ticket_id = awaiting_refund(make_client)
     event = {
-        "kind": "status-update",
-        "taskId": TASK_ID,
-        "contextId": "c1",
-        "final": True,
-        "status": {"state": "completed"},
+        "statusUpdate": {
+            "taskId": TASK_ID,
+            "contextId": "c1",
+            "status": {"state": "TASK_STATE_COMPLETED"},
+        }
     }
     assert notify(c, event).status_code == 200
     assert get(c, ticket_id)["state"] == "awaiting_refund"
@@ -137,7 +143,7 @@ def test_failed_b_task_fails_the_ticket_with_the_status_text_as_reason(
     make_client: MakeClient,
 ) -> None:
     c, ticket_id = awaiting_refund(make_client)
-    body = task_json(state="failed", status_text="refund model unavailable")
+    body = task_json(state=TaskState.TASK_STATE_FAILED, status_text="refund model unavailable")
     assert notify(c, body).status_code == 200
     ticket = get(c, ticket_id)
     assert ticket["state"] == "failed"
@@ -145,18 +151,43 @@ def test_failed_b_task_fails_the_ticket_with_the_status_text_as_reason(
     assert ticket["reply"] is None
 
 
-def test_failed_b_task_without_text_still_fails_the_ticket(make_client: MakeClient) -> None:
+def test_failed_b_task_wrapped_in_stream_response_is_handled(make_client: MakeClient) -> None:
     c, ticket_id = awaiting_refund(make_client)
-    assert notify(c, task_json(state="failed")).status_code == 200
+    body = task_json(state=TaskState.TASK_STATE_FAILED, status_text="refund model unavailable")
+    assert notify(c, {"task": body}).status_code == 200
+    assert get(c, ticket_id)["failure_reason"] == "refund model unavailable"
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        TaskState.TASK_STATE_FAILED,
+        TaskState.TASK_STATE_REJECTED,
+        TaskState.TASK_STATE_CANCELED,
+    ],
+)
+def test_failed_task_without_text_uses_the_fallback_reason(
+    make_client: MakeClient, state: TaskState
+) -> None:
+    c, ticket_id = awaiting_refund(make_client)
+    assert (
+        notify(
+            c,
+            task_json(
+                state=state, status_text="ignored" if state != TaskState.TASK_STATE_FAILED else None
+            ),
+        ).status_code
+        == 200
+    )
     ticket = get(c, ticket_id)
     assert ticket["state"] == "failed"
-    assert "agent B" in ticket["failure_reason"]
+    assert ticket["failure_reason"] == "agent B could not complete the task"
 
 
 def test_failed_push_for_a_final_ticket_changes_nothing(make_client: MakeClient) -> None:
     c, ticket_id = awaiting_refund(make_client)
     notify(c, refunded("first"))
-    body = task_json(state="failed", status_text="refund model unavailable")
+    body = task_json(state=TaskState.TASK_STATE_FAILED, status_text="refund model unavailable")
     assert notify(c, body).status_code == 200
     assert get(c, ticket_id)["state"] == "refunded"
 

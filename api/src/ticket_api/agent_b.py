@@ -2,6 +2,18 @@ import uuid
 from typing import Any, Protocol
 
 import httpx
+from a2a.client import ClientConfig, create_client
+from a2a.types.a2a_pb2 import (
+    Message,
+    Part,
+    Role,
+    SendMessageConfiguration,
+    SendMessageRequest,
+    Task,
+    TaskPushNotificationConfig,
+)
+from google.protobuf.json_format import ParseDict
+from google.protobuf.struct_pb2 import Value
 
 from .models import Ticket
 
@@ -15,12 +27,7 @@ class AgentB(Protocol):
 
 
 class A2AAgentBClient:
-    """Hands a refund ticket to agent B over A2A (v0.3 JSON-RPC `message/send`).
-
-    The request is hand-rolled with httpx because B speaks the v0.3 wire format, which the
-    1.x a2a-sdk client does not send by default. B answers at once with a "working" task and
-    later pushes the result to `notification_url` carrying `token`.
-    """
+    """Hands a refund ticket to agent B over A2A (JSON-RPC) with a push-notification config."""
 
     def __init__(
         self,
@@ -28,56 +35,45 @@ class A2AAgentBClient:
         notification_url: str,
         token: str,
         httpx_client: httpx.AsyncClient | None = None,
-        timeout_seconds: float = 30,
     ) -> None:
-        self._base_url = base_url.rstrip("/") + "/"
+        self._base_url = base_url
         self._notification_url = notification_url
         self._token = token
         self._httpx_client = httpx_client
-        self._timeout = timeout_seconds
 
-    def _request(self, ticket: Ticket) -> dict[str, Any]:
+    def _request(self, ticket: Ticket) -> SendMessageRequest:
         assert ticket.refund_amount is not None
-        data = {
+        payload: dict[str, Any] = {
             "ticket_id": ticket.id,
             "message": ticket.message,
             "order_id": ticket.order_id,
             "amount": str(ticket.refund_amount),
         }
-        return {
-            "jsonrpc": "2.0",
-            "id": str(uuid.uuid4()),
-            "method": "message/send",
-            "params": {
-                "message": {
-                    "kind": "message",
-                    "role": "user",
-                    "messageId": str(uuid.uuid4()),
-                    "parts": [{"kind": "data", "data": data}],
-                },
-                "configuration": {
-                    "blocking": False,
-                    "pushNotificationConfig": {
-                        "url": self._notification_url,
-                        "token": self._token,
-                    },
-                },
-            },
-        }
+        return SendMessageRequest(
+            message=Message(
+                message_id=str(uuid.uuid4()),
+                role=Role.ROLE_USER,
+                parts=[Part(data=ParseDict(payload, Value()))],
+            ),
+            configuration=SendMessageConfiguration(
+                # Ask B to answer at once with a "working" task; the result comes by push.
+                return_immediately=True,
+                task_push_notification_config=TaskPushNotificationConfig(
+                    url=self._notification_url, token=self._token
+                ),
+            ),
+        )
 
     async def hand_off(self, ticket: Ticket) -> str:
-        body = self._request(ticket)
-        if self._httpx_client is not None:
-            response = await self._httpx_client.post(self._base_url, json=body)
-        else:
-            async with httpx.AsyncClient(timeout=self._timeout) as http:
-                response = await http.post(self._base_url, json=body)
-        response.raise_for_status()
-        payload = response.json()
-        if not isinstance(payload, dict) or "error" in payload:
-            raise RuntimeError(f"agent B rejected the hand-off: {payload!r}")
-        result = payload.get("result")
-        task_id = result.get("id") if isinstance(result, dict) else None
-        if not isinstance(task_id, str) or not task_id:
+        config = ClientConfig(streaming=False, httpx_client=self._httpx_client)
+        client = await create_client(self._base_url, config)
+        task: Task | None = None
+        try:
+            async for event in client.send_message(self._request(ticket)):
+                if event.HasField("task"):
+                    task = event.task
+        finally:
+            await client.close()
+        if task is None or not task.id:
             raise RuntimeError("agent B did not return a task")
-        return task_id
+        return task.id
