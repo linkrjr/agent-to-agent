@@ -21,6 +21,7 @@ from agent_b.config import Settings
 from agent_b.db import DecisionStore
 from agent_b.executor import RefundExecutor
 from agent_b.model import RefundModel
+from agent_b.push import PushNotifier
 
 
 def build_agent_card(settings: Settings) -> AgentCard:
@@ -65,9 +66,15 @@ def create_app(
     card = build_agent_card(settings)
     store = DecisionStore(settings.database_path)
     engine = create_async_engine(f"sqlite+aiosqlite:///{settings.database_path}")
+    notifier = PushNotifier(
+        push_client or httpx.AsyncClient(timeout=10.0),
+        retries=settings.retries,
+        base_delay=settings.retry_base_delay,
+    )
+    task_store = DatabaseTaskStore(engine)
     handler = DefaultRequestHandler(
-        agent_executor=RefundExecutor(settings, store, model),
-        task_store=DatabaseTaskStore(engine),
+        agent_executor=RefundExecutor(settings, store, model, notifier, task_store),
+        task_store=task_store,
         agent_card=card,
     )
     app = FastAPI(title="Agent B (refunds)")

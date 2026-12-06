@@ -6,20 +6,29 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from a2a.helpers import get_data_parts, new_data_part, new_text_message
+from a2a.helpers import get_data_parts, new_data_artifact, new_text_message
 from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.events import EventQueue
-from a2a.server.tasks import TaskUpdater
+from a2a.server.tasks import TaskStore, TaskUpdater
 from a2a.types.a2a_pb2 import Task, TaskState, TaskStatus
+from google.protobuf.timestamp_pb2 import Timestamp
 
 from agent_b.config import Settings
 from agent_b.db import DecisionStore
 from agent_b.model import RefundModel
+from agent_b.push import PushNotifier, PushTarget
 from agent_b.retry import with_retries
 
 logger = logging.getLogger(__name__)
 
 MODEL_UNAVAILABLE = "refund model unavailable"
+STORE_WAIT_SECONDS = 5.0
+
+
+def _now() -> Timestamp:
+    ts = Timestamp()
+    ts.GetCurrentTime()
+    return ts
 
 
 class HandoffError(ValueError):
@@ -76,11 +85,18 @@ def reply_for(outcome: str, request: RefundRequest) -> str:
 
 class RefundExecutor(AgentExecutor):
     def __init__(
-        self, settings: Settings, store: DecisionStore, model: RefundModel
+        self,
+        settings: Settings,
+        store: DecisionStore,
+        model: RefundModel,
+        notifier: PushNotifier,
+        task_store: TaskStore,
     ) -> None:
+        self._task_store = task_store
         self._settings = settings
         self._store = store
         self._model = model
+        self._notifier = notifier
 
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
         task_id = context.task_id or ""
@@ -129,7 +145,20 @@ class RefundExecutor(AgentExecutor):
                 outcome="failed",
                 reason=MODEL_UNAVAILABLE,
             )
-            await updater.failed(new_text_message(MODEL_UNAVAILABLE))
+            failure = new_text_message(MODEL_UNAVAILABLE)
+            await updater.failed(failure)
+            await self._push(
+                context,
+                Task(
+                    id=task_id,
+                    context_id=context_id,
+                    status=TaskStatus(
+                        state=TaskState.TASK_STATE_FAILED,
+                        message=failure,
+                        timestamp=_now(),
+                    ),
+                ),
+            )
             return
 
         await asyncio.to_thread(
@@ -138,11 +167,48 @@ class RefundExecutor(AgentExecutor):
             outcome=outcome,
             reason=reason,
         )
+        result = new_data_artifact(
+            "refund-decision",
+            {"outcome": outcome, "reply": reply_for(outcome, request)},
+        )
         await updater.add_artifact(
-            [new_data_part({"outcome": outcome, "reply": reply_for(outcome, request)})],
-            name="refund-decision",
+            list(result.parts), artifact_id=result.artifact_id, name=result.name
         )
         await updater.complete()
+        await self._push(
+            context,
+            Task(
+                id=task_id,
+                context_id=context_id,
+                status=TaskStatus(
+                    state=TaskState.TASK_STATE_COMPLETED, timestamp=_now()
+                ),
+                artifacts=[result],
+            ),
+        )
+
+    async def _push(self, context: RequestContext, task: Task) -> None:
+        """Send the finished task to A's notification URL, if the hand-off gave one."""
+        config = context.configuration
+        if config is None or not config.HasField("task_push_notification_config"):
+            return
+        push = config.task_push_notification_config
+        if not push.url:
+            return
+        await self._wait_until_stored(context, task)
+        await self._notifier.send(PushTarget(push.url, push.token), task)
+
+    async def _wait_until_stored(self, context: RequestContext, task: Task) -> None:
+        """Events are saved asynchronously; wait so `tasks/get` agrees with the push."""
+        try:
+            async with asyncio.timeout(STORE_WAIT_SECONDS):
+                while True:
+                    stored = await self._task_store.get(task.id, context.call_context)
+                    if stored is not None and stored.status.state == task.status.state:
+                        return
+                    await asyncio.sleep(0.01)
+        except TimeoutError:
+            logger.warning("Task %s not yet stored as final; pushing anyway", task.id)
 
     async def _decide(self, request: RefundRequest) -> tuple[str, str]:
         limit = self._settings.refund_limit
