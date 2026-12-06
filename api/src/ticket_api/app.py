@@ -12,7 +12,7 @@ from .agent_b import A2AAgentBClient, AgentB
 from .config import Settings
 from .model import ChatModel, OpenAIChatModel
 from .models import Ticket, TicketCreated, TicketIn, TicketPage, TicketState
-from .notifications import MalformedNotification, apply_notification, parse_task, task_id_of
+from .notifications import apply_notification, task_id_of
 from .store import TicketStore
 from .sweeper import run_sweeper, sweep_once
 from .triage import Triage
@@ -101,8 +101,8 @@ def create_app(
             ticket = None if task_id is None else store.get_by_b_task_id(task_id)
             if ticket is None:
                 raise HTTPException(status_code=404, detail="Unknown task")
-            updated = apply_notification(store, ticket, parse_task(payload))
-        except (ValueError, MalformedNotification) as exc:  # bad JSON or not a Task
+            updated = apply_notification(store, ticket, payload)
+        except (ValueError, TypeError, AttributeError) as exc:  # bad JSON or not a Task
             raise HTTPException(status_code=400, detail=f"Malformed notification: {exc}") from exc
         return {"updated": updated}
 

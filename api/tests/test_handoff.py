@@ -4,19 +4,10 @@ from decimal import Decimal
 from typing import Any
 
 import httpx
-from a2a.types.a2a_pb2 import (
-    AgentCapabilities,
-    AgentCard,
-    AgentInterface,
-    SendMessageResponse,
-    Task,
-    TaskState,
-    TaskStatus,
-)
+import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from google.protobuf import json_format
 
 from ticket_api.agent_b import A2AAgentBClient
 from ticket_api.models import Ticket, TicketState
@@ -70,33 +61,21 @@ def test_ticket_fails_after_four_failed_calls_to_b(make_client: MakeClient) -> N
 # --- the real A2A client, against a stand-in B served in-process --------------------------
 
 
-def fake_b_app(received: list[dict[str, Any]], task_id: str = "b-task-9") -> FastAPI:
+def fake_b_app(received: list[dict[str, Any]], reply: dict[str, Any] | None = None) -> FastAPI:
+    """Stand-in for B's JSON-RPC endpoint (A2A v0.3): records requests, answers "working"."""
     app = FastAPI()
-    card = AgentCard(
-        name="fake-b",
-        description="fake",
-        version="1",
-        capabilities=AgentCapabilities(push_notifications=True),
-        supported_interfaces=[
-            AgentInterface(url="http://b.test/", protocol_binding="JSONRPC", protocol_version="1.0")
-        ],
-        default_input_modes=["text/plain"],
-        default_output_modes=["text/plain"],
-    )
-
-    @app.get("/.well-known/agent-card.json")
-    def get_card() -> dict[str, Any]:
-        return dict(json_format.MessageToDict(card))
+    working = {
+        "kind": "task",
+        "id": "b-task-9",
+        "contextId": "ctx",
+        "status": {"state": "working"},
+    }
 
     @app.post("/")
     async def rpc(request: Request) -> JSONResponse:
         body = json.loads(await request.body())
         received.append(body)
-        task = Task(
-            id=task_id, context_id="ctx", status=TaskStatus(state=TaskState.TASK_STATE_WORKING)
-        )
-        result = json_format.MessageToDict(SendMessageResponse(task=task))
-        return JSONResponse({"jsonrpc": "2.0", "id": body["id"], "result": result})
+        return JSONResponse(reply or {"jsonrpc": "2.0", "id": body["id"], "result": working})
 
     return app
 
@@ -134,20 +113,41 @@ async def test_a2a_client_sends_handoff_message_and_returns_b_task_id() -> None:
 
     assert task_id == "b-task-9"
     rpc = received[0]
-    assert rpc["method"] == "SendMessage"
+    assert rpc["jsonrpc"] == "2.0"
+    assert rpc["method"] == "message/send"
     params = rpc["params"]
-    config = params["configuration"]
-    assert config["returnImmediately"] is True
-    push = config["taskPushNotificationConfig"]
-    assert push["url"] == "http://a.test/a2a/notifications"
-    assert push["token"] == "secret-token"
-    parts = params["message"]["parts"]
-    data_parts = [p["data"] for p in parts if "data" in p]
-    assert data_parts == [
+    assert params["configuration"] == {
+        "blocking": False,
+        "pushNotificationConfig": {
+            "url": "http://a.test/a2a/notifications",
+            "token": "secret-token",
+        },
+    }
+    message = params["message"]
+    assert message["kind"] == "message" and message["role"] == "user" and message["messageId"]
+    assert message["parts"] == [
         {
-            "ticket_id": "t-1",
-            "message": "Item arrived broken",
-            "order_id": "ORD-7",
-            "amount": "49.90",
+            "kind": "data",
+            "data": {
+                "ticket_id": "t-1",
+                "message": "Item arrived broken",
+                "order_id": "ORD-7",
+                "amount": "49.90",
+            },
         }
     ]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"jsonrpc": "2.0", "id": "1", "error": {"code": -32600, "message": "bad"}},
+        {"jsonrpc": "2.0", "id": "1", "result": {"kind": "message", "parts": []}},
+    ],
+)
+async def test_a2a_client_raises_when_b_does_not_return_a_task(reply: dict[str, Any]) -> None:
+    transport = httpx.ASGITransport(app=fake_b_app([], reply))
+    async with httpx.AsyncClient(transport=transport, base_url="http://b.test") as http:
+        client = A2AAgentBClient("http://b.test", "http://a.test/n", "t", httpx_client=http)
+        with pytest.raises(RuntimeError):
+            await client.hand_off(make_ticket())
